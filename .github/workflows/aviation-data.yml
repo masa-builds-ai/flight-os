@@ -1,0 +1,48 @@
+name: Update aviation data
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/aviation-data.yml'
+  schedule:
+    - cron: '20 3 1 * *'
+permissions:
+  contents: write
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and transform public datasets
+        run: |
+          python - <<'PY'
+          import csv, io, json, pathlib, urllib.request
+          def rows(url):
+              with urllib.request.urlopen(url, timeout=90) as r:
+                  return list(csv.reader(io.StringIO(r.read().decode('utf-8-sig'))))
+          base='https://raw.githubusercontent.com/jpatokal/openflights/master/data/'
+          source='https://ourairports.com/data/airports.csv'
+          zones={r[4]:r[11] for r in rows(base+'airports.dat') if len(r)>11 and r[4]!='\\N' and r[11]!='\\N'}
+          raw=rows(source)
+          airports=[]
+          for r in map(lambda x:dict(zip(raw[0],x)),raw[1:]):
+              code=r.get('iata_code','')
+              if len(code)!=3 or r.get('type')=='closed': continue
+              airports.append({'code':code,'name':r['name'],'city':r['municipality'],'country':r['iso_country'],'lat':float(r['latitude_deg']),'lon':float(r['longitude_deg']),'zone':zones.get(code)})
+          airlines=[]
+          for r in rows(base+'airlines.dat'):
+              if len(r)<8 or len(r[3])!=2 or r[3]=='\\N': continue
+              airlines.append({'code':r[3],'name':r[1],'icao':r[4],'country':r[6],'active':r[7]=='Y'})
+          assert len(airports)>1000 and len(airlines)>100
+          p=pathlib.Path('data'); p.mkdir(exist_ok=True)
+          for name, data in [('airports',airports),('airlines',airlines)]:
+              (p/(name+'.json')).write_text(json.dumps(data,ensure_ascii=False,separators=(',',':')),encoding='utf-8')
+          (p/'README.md').write_text('Airport source: https://ourairports.com/data/ (public domain). Airport timezone and airline source: https://openflights.org/data (ODbL 1.0; individual contents DbCL 1.0). Derived databases are distributed under ODbL 1.0: https://opendatacommons.org/licenses/odbl/1-0/ . Missing timezones are null. Airline activity flags may be outdated. No live flight schedules.\n',encoding='utf-8')
+          print(len(airports),len(airlines))
+          PY
+      - name: Commit generated data
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add data
+          git diff --cached --quiet || (git commit -m 'Update aviation datasets' && git push)
